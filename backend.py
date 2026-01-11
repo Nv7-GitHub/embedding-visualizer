@@ -108,6 +108,37 @@ def embed():
         return jsonify({'points': [], 'variance_explained': []})
 
 
+@app.route('/api/points', methods=['GET'])
+def get_points():
+    """Get all current points with their PCA coordinates"""
+    if len(embedding_store) >= 1:
+        labels = list(embedding_store.keys())
+        embeddings_matrix = np.array([embedding_store[l] for l in labels])
+        
+        # Handle single point case
+        if len(labels) == 1:
+            points = [{'label': labels[0], 'x': 0.0, 'y': 0.0}]
+        else:
+            # PCA to 2D
+            n_components = min(2, embeddings_matrix.shape[0], embeddings_matrix.shape[1])
+            pca = PCA(n_components=n_components)
+            pca_result = pca.fit_transform(embeddings_matrix)
+            
+            # Prepare result
+            points = []
+            for i, label_name in enumerate(labels):
+                point = {
+                    'label': label_name,
+                    'x': float(pca_result[i][0]) if n_components > 0 else 0.0,
+                    'y': float(pca_result[i][1]) if n_components > 1 else 0.0
+                }
+                points.append(point)
+        
+        return jsonify({'points': points})
+    else:
+        return jsonify({'points': []})
+
+
 @app.route('/api/clear', methods=['POST'])
 def clear():
     """Clear all stored embeddings"""

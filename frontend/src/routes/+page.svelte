@@ -23,6 +23,19 @@
 
   const API_URL = "http://127.0.0.1:5000/api";
 
+  // Load existing points on mount
+  onMount(async () => {
+    try {
+      const response = await fetch(`${API_URL}/points`);
+      if (response.ok) {
+        const data = await response.json();
+        points = data.points;
+      }
+    } catch (err) {
+      console.error("Failed to load existing points:", err);
+    }
+  });
+
   async function tokenize() {
     if (!inputText.trim()) return;
 
@@ -203,11 +216,17 @@
             {@const maxY = Math.max(...points.map((p) => p.y))}
             {@const rangeX = maxX - minX || 1}
             {@const rangeY = maxY - minY || 1}
-            {@const spread = points.length === 1 ? 0 : 0.8}
+            {@const padding = 60}
             {@const x =
-              600 + ((point.x - (minX + maxX) / 2) / rangeX) * 550 * spread}
+              points.length === 1
+                ? 600
+                : padding + ((point.x - minX) / rangeX) * (1200 - 2 * padding)}
             {@const y =
-              300 - ((point.y - (minY + maxY) / 2) / rangeY) * 270 * spread}
+              points.length === 1
+                ? 300
+                : 600 -
+                  padding -
+                  ((point.y - minY) / rangeY) * (600 - 2 * padding)}
 
             <g class="point-group" style="--delay: {i * 50}ms">
               <circle

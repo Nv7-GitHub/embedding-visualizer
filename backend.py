@@ -1,6 +1,7 @@
 from flask import Flask, request, jsonify
 from flask_cors import CORS
-from llama_cpp import Llama
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
 import numpy as np
 from sklearn.decomposition import PCA
 import json
@@ -8,13 +9,35 @@ import json
 app = Flask(__name__)
 CORS(app)  # Enable CORS for frontend communication
 
-# Initialize the model
-llm = Llama(
-    model_path="./llama-3.1-8b-Q5_K_M.gguf",
-    embedding=True,
-    n_gpu_layers=-1,  # Offload to GPU
-    verbose=False,
+# Check MPS availability and set device
+assert torch.backends.mps.is_available(), "MPS not available"
+device = torch.device("mps")
+
+model_path = "./llama-3.2-3b-hf"
+
+# Initialize tokenizer
+tokenizer = AutoTokenizer.from_pretrained(
+    model_path, fix_mistral_regex=True, local_files_only=True
 )
+
+# Initialize model
+model = AutoModelForCausalLM.from_pretrained(
+    model_path, dtype=torch.float16, local_files_only=True
+)
+model.to(device)
+model.eval()
+
+# Helper function to clean tokens
+def clean_token(tok: str) -> str:
+    return tok.replace("Ġ", " ")
+
+# Warm-up (CRITICAL for MPS)
+print("Warming up model...")
+warmup = tokenizer("warm up", return_tensors="pt")
+warmup = {k: v.to(device) for k, v in warmup.items()}
+with torch.no_grad():
+    _ = model(**warmup)
+print("Warm-up done")
 
 # Store embeddings for PCA
 embedding_store = {}  # {label: embedding_vector}
@@ -30,16 +53,17 @@ def tokenize():
         return jsonify({'error': 'No text provided'}), 400
     
     # Tokenize the text
-    token_ids = llm.tokenize(text.encode("utf-8"))
+    inputs = tokenizer(text, return_tensors="pt")
+    token_ids = inputs["input_ids"][0].tolist()
     
     # Convert token IDs to strings
     tokens = []
-    for i, token_id in enumerate(token_ids):
-        token_str = llm.detokenize([token_id]).decode("utf-8", errors='ignore')
+    token_strs = tokenizer.convert_ids_to_tokens(token_ids)
+    for i, (token_id, token_str) in enumerate(zip(token_ids, token_strs)):
         tokens.append({
             'index': i,
             'id': int(token_id),
-            'text': token_str
+            'text': clean_token(token_str)
         })
     
     return jsonify({'tokens': tokens})
@@ -56,8 +80,19 @@ def embed():
     if not text:
         return jsonify({'error': 'No text provided'}), 400
     
-    # Get all embeddings for the text
-    all_embeddings = llm.embed(text)
+    # Tokenize and get hidden states
+    inputs = tokenizer(text, return_tensors="pt")
+    inputs = {k: v.to(device) for k, v in inputs.items()}
+    
+    with torch.no_grad():
+        outputs = model(**inputs, output_hidden_states=True)
+    
+    # Get last layer hidden states (contextualized embeddings)
+    hidden_states = outputs.hidden_states
+    last_layer = hidden_states[-1][0]  # [seq_len, hidden_dim]
+    
+    # Convert to numpy
+    all_embeddings = last_layer.cpu().numpy()
     
     # Mean pooling on selected tokens
     if selected_indices:

@@ -1,37 +1,57 @@
-from llama_cpp import Llama
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
 
-# Initialize the model
-llm = Llama(
-    model_path="./llama-3.1-8b-Q5_K_M.gguf",
-    embedding=True,
-    n_gpu_layers=-1,  # Offload to GPU
-    verbose=False,
+assert torch.backends.mps.is_available(), "MPS not available"
+device = torch.device("mps")
+
+model_path = "./llama-3.2-3b-hf"
+
+# ---- Tokenizer ----
+tokenizer = AutoTokenizer.from_pretrained(
+    model_path, fix_mistral_regex=True, local_files_only=True
 )
 
-text = "The bank of the river is muddy, but the financial bank is closed."
+# ---- Model (NO output_hidden_states here) ----
+model = AutoModelForCausalLM.from_pretrained(
+    model_path, dtype=torch.float16, local_files_only=True
+)
 
-# 1. Tokenize so we can map vectors back to words
-tokens = llm.tokenize(text.encode("utf-8"))
+model.to(device)
+model.eval()
 
-# 2. Get embeddings using the 'embed' method
-# This returns a list of lists (one vector per token)
-# Each vector is 4096 dimensions for Llama 3.1 8B
-all_embeddings = llm.embed(text)
 
-print(f"{'Token':<15} | {'Contextual Embedding Snippet'}")
-print("-" * 50)
+def clean_token(tok: str) -> str:
+    return tok.replace("Ġ", " ")
 
-# 3. Print out each token paired with its vector
-for i, token_id in enumerate(tokens):
-    # Decode token ID to text (e.g., 1234 -> "bank")
-    token_str = llm.detokenize([token_id]).decode("utf-8")
 
-    # Get the embedding for this specific token position
-    # Llama 3.1 vectors are 4096-dimensional
-    vector = all_embeddings[i]
+# ---- Warm-up (CRITICAL for MPS) ----
+warmup = tokenizer("warm up", return_tensors="pt")
+warmup = {k: v.to(device) for k, v in warmup.items()}
 
-    # Display the first few numbers of the 4096-d vector
-    vector_snippet = [round(float(x), 4) for x in vector[:10]]
-    print(f"{token_str:<15} | {vector_snippet} ...")
+with torch.no_grad():
+    _ = model(**warmup)
 
-llm.reset()
+print("Warm-up done")
+
+# ---- Real input ----
+text = "The quick brown fox jumped over the lazy dog."
+inputs = tokenizer(text, return_tensors="pt")
+inputs = {k: v.to(device) for k, v in inputs.items()}
+
+# ---- Forward pass with hidden states ----
+with torch.no_grad():
+    outputs = model(**inputs, output_hidden_states=True)
+
+hidden_states = outputs.hidden_states
+
+# Get token IDs
+input_ids = inputs["input_ids"][0]  # shape: [seq_len]
+
+# Convert to token strings
+tokens = tokenizer.convert_ids_to_tokens(input_ids)
+
+# Use last layer embeddings
+last_layer = hidden_states[-1][0]  # [seq_len, hidden_dim]
+
+for tok, vec in zip(tokens, last_layer):
+    print(f"{clean_token(tok):>12}  ->  {vec.shape}")
